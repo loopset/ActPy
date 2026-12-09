@@ -1,0 +1,19 @@
+[project]
+name = "actpy"
+version = "0.1.0"
+description = "ACTAR TPC analysis in Python"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "uproot",
+    "awkward",
+    "polars",
+    "numpy",
+]
+
+[project.scripts]
+actpy = "actpy:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
