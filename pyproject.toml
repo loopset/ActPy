@@ -9,10 +9,14 @@ dependencies = [
     "awkward",
     "polars",
     "numpy",
+    "matplotlib>=3.11.2",
+    "hist>=2.12.1",
+    "mplhep>=1.4.0",
+    "pyside6>=6.12.1",
 ]
 
 [project.scripts]
-actpy = "actpy:main"
+actpy-plotter = "actpy.exec:plotter"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
