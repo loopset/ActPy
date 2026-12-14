@@ -1,7 +1,7 @@
 import polars as pl
 
-# Data types and structure of each channel's information (aka a hit)
-HIT_SCHEMA = pl.Schema(
+# Data types and structure of each channel's information (aka a voxel)
+VOXEL_SCHEMA = pl.Schema(
     {
         "x": pl.Int16,
         "y": pl.Int16,
@@ -13,12 +13,12 @@ HIT_SCHEMA = pl.Schema(
     }
 )
 
-HIT = pl.Struct(dict(HIT_SCHEMA))
+VOXEL = pl.Struct(dict(VOXEL_SCHEMA))
 
 EVENT_SCHEMA = pl.Schema(
     {
         "run": pl.UInt32,
         "event": pl.UInt32,
-        "hits": pl.List(HIT),
+        "voxels": pl.List(VOXEL),
     }
 )

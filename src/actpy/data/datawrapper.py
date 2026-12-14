@@ -119,10 +119,10 @@ class DataWrapper:
         return self._df["event"][self.entry]
 
     @property
-    def hits(self) -> pl.DataFrame:
-        # List of hit structs of this entry -> one row per hit
-        return self._df["hits"][self.entry].struct.unnest()
+    def voxels(self) -> pl.DataFrame:
+        # List of voxel structs of this entry -> one row per voxel
+        return self._df["voxels"][self.entry].struct.unnest()
 
     def __repr__(self) -> str:
-        n_hits = self._df["hits"].list.len()[self.entry]
-        return f"DataWrapper(run={self.run}, entry={self.entry}, event={self.event}, hits={n_hits})"
+        n_voxels = self._df["voxels"].list.len()[self.entry]
+        return f"DataWrapper(run={self.run}, entry={self.entry}, event={self.event}, voxels={n_voxels})"

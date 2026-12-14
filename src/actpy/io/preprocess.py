@@ -4,7 +4,7 @@ import numpy as np
 import uproot
 import polars as pl
 
-from .schema import HIT_SCHEMA, EVENT_SCHEMA
+from .schema import VOXEL_SCHEMA, EVENT_SCHEMA
 
 # Assume JG data come always in run_0000/event_000000.root format
 RUN_PATTERN = re.compile(r"run_(\d{4})")
@@ -40,7 +40,7 @@ def root_to_hists(path: Path) -> dict[str, np.ndarray]:
         return {var: f[f"{HIST_DIR}/XY{var}"].values() for var in HIST_VARS}  # type: ignore
 
 
-def hists_to_hits(hists: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+def hists_to_voxels(hists: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     # Only non-empty bins in one of the hists, take time as reference
     xs, ys = np.nonzero(hists["time"] > 0)
 
@@ -54,38 +54,38 @@ def preprocess_run(run: int, events: list[Pair], outfile: Path) -> Path:
     
     # 1-> Store each event in an accumulator dict
     acc: dict[str, list[np.ndarray]] = {
-        var: [] for var in ["event", *HIT_SCHEMA.keys()]
+        var: [] for var in ["event", *VOXEL_SCHEMA.keys()]
     }
     for event, path in events:
         hists = root_to_hists(path)
-        hits = hists_to_hits(hists)
-        for var, values in hits.items():
+        voxels = hists_to_voxels(hists)
+        for var, values in voxels.items():
             acc[var].append(values)
-        # And add event number REPEATED for each hit
-        acc["event"].append(np.full(len(hits["x"]), event))
+        # And add event number REPEATED for each voxel
+        acc["event"].append(np.full(len(voxels["x"]), event))
 
-    # 2-> Flatten the table: one row per HIT
+    # 2-> Flatten the table: one row per VOXEL
     # And cast to the correct types
     flat = pl.DataFrame(
         {name: np.concatenate(arrays) for name, arrays in acc.items()}
-    ).cast({"event": pl.UInt32, **HIT_SCHEMA})
+    ).cast({"event": pl.UInt32, **VOXEL_SCHEMA})
 
-    # 3-> Group per event into struct of type HIT_SCHEMA
+    # 3-> Group per event into struct of type VOXEL_SCHEMA
     grouped = flat.group_by("event", maintain_order=True).agg(
-        hits=pl.struct(*HIT_SCHEMA)
+        voxels=pl.struct(*VOXEL_SCHEMA)
     )
 
-    # 4-> recover events with empy hits (IA recommendation)
+    # 4-> recover events with empy voxels (IA recommendation)
     all_events = pl.DataFrame({"event": [event for event, _ in events]}).cast(
         {"event": pl.UInt32}
     )
     table = (
         # Join all events with the grouped so empty events are "null"
         all_events.join(grouped, on="event", how="left", maintain_order="left")
-        # Define run col. Hits col with "null" as empty list
+        # Define run col. Voxels col with "null" as empty list
         .with_columns(
             run=pl.lit(run, dtype=pl.UInt32),
-            hits=pl.col("hits").fill_null(pl.lit([], dtype=EVENT_SCHEMA["hits"])),
+            voxels=pl.col("voxels").fill_null(pl.lit([], dtype=EVENT_SCHEMA["voxels"])),
         )
         # Select is just to order columns in the SCHEMA orde
         .select(EVENT_SCHEMA.names())

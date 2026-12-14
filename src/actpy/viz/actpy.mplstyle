@@ -1,0 +1,39 @@
+## ActPy matplotlib style
+
+## Font: Times-like serif
+font.family: serif
+font.serif: Times New Roman, Nimbus Roman, Liberation Serif, STIX Two Text, DejaVu Serif
+mathtext.fontset: stix        # Times-like math ($\mu$s, etc.)
+font.size: 14                 # base size; the rest scale from it
+axes.titlesize: large
+axes.labelsize: large
+xtick.labelsize: medium
+ytick.labelsize: medium
+legend.fontsize: medium
+
+## Ticks: inward, on all four sides, with minor ticks
+xtick.direction: in
+ytick.direction: in
+xtick.top: True
+ytick.right: True
+xtick.minor.visible: True
+ytick.minor.visible: True
+xtick.major.size: 8
+xtick.minor.size: 6
+ytick.major.size: 8
+ytick.minor.size: 6
+
+## Sci notatin for colobar
+axes.formatter.limits: -3,3
+axes.formatter.use_mathtext: True
+
+## Legend: rounded (fancy) box with shadow
+legend.fancybox: True
+legend.shadow: True
+
+## Error bars
+errorbar.capsize: 3
+
+
+## CMAP by default
+image.cmap: managua_r

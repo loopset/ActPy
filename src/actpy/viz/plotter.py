@@ -49,9 +49,11 @@ class Plotter(QMainWindow):
     # Construct widgets
     def _build_top_bar(self) -> QWidget:
         self.prev_button = QPushButton("Previous")
+        self.prev_button.setShortcut("Left")
         self.next_button = QPushButton("Next")
+        self.next_button.setShortcut("Right")
         self.exit_button = QPushButton("Exit")
-        self.exit_button.setShortcut("Ctrl+Q")
+        self.exit_button.setShortcut("q")
 
         # Run: a selection (combo) box
         self.run_box = QComboBox()
@@ -70,8 +72,12 @@ class Plotter(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addStretch()  # dynamic spacer
+        layout.addWidget(self.exit_button)
+        layout.addSpacing(10)
         layout.addWidget(self.prev_button)
-        layout.addSpacing(40)
+        layout.addSpacing(10)
+        layout.addWidget(self.next_button)
+        layout.addSpacing(20)
         for name, box in (
             ("Run", self.run_box),
             ("Entry", self.entry_box),
@@ -79,10 +85,6 @@ class Plotter(QMainWindow):
         ):
             layout.addWidget(QLabel(name))
             layout.addWidget(box)
-        layout.addSpacing(40)
-        layout.addWidget(self.next_button)
-        layout.addSpacing(40)
-        layout.addWidget(self.exit_button)
         layout.addStretch()
         return bar
 
@@ -93,7 +95,9 @@ class Plotter(QMainWindow):
 
     def _build_first_tab(self) -> QWidget:
         # Create the MPL figure attached to this tab
-        self.figure = Figure(layout="constrained")
+        # No layout engine: fixed margins (set in HistoManager) so axes don't move between events
+        # self.figure = Figure(layout="constrained")
+        self.figure = Figure()
         # And the canvas that Qt uses to draw the figure above
         self.canvas = FigureCanvasQTAgg(self.figure)
         # And init the histo manager
@@ -178,8 +182,8 @@ class Plotter(QMainWindow):
         self.canvas.draw_idle()
 
     def _draw_toy(self) -> None:
-        hits = self.wrapper.hits
-        x, y = hits["x"].to_numpy(), hits["y"].to_numpy()
+        voxels = self.wrapper.voxels
+        x, y = voxels["x"].to_numpy(), voxels["y"].to_numpy()
         axes = self.figure.subplots(2, 3)
         for ax, var in zip(axes.flat, ("time", "qtot", "ampl", "qwid", "satur")):
             ax.hist2d(
@@ -187,7 +191,7 @@ class Plotter(QMainWindow):
                 y,
                 bins=128,
                 range=[[0, 128], [0, 128]],
-                weights=hits[var].to_numpy(),
+                weights=voxels[var].to_numpy(),
                 cmin=1e-9,
             )
             ax.set_title(var)

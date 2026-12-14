@@ -1,10 +1,10 @@
 from actpy.data import DataManager, DataIterator, DataWrapper
 from actpy.io import (
     EVENT_SCHEMA,
-    HIT,
-    HIT_SCHEMA,
+    VOXEL,
+    VOXEL_SCHEMA,
     get_run_event_dict,
     preprocess_run,
     root_to_hists,
-    hists_to_hits,
+    hists_to_voxels,
 )
