@@ -8,14 +8,14 @@ def plotter(argv: list[str] | None = None):
     mplstyle.use("actpy.viz.actpy")
 
     parser = argparse.ArgumentParser(description="ActPy plotter")
-    parser.add_argument("data_dir", help="dir where preprocessed data are located")
+    parser.add_argument("config", help="data config: TOML file or dir holding data.toml")
     args = parser.parse_args(argv)
 
     from PySide6.QtWidgets import QApplication
     from actpy.data import DataManager, DataWrapper
     from actpy.viz import Plotter
 
-    dataman = DataManager(args.data_dir)
+    dataman = DataManager(args.config)
     datawrapper = DataWrapper(dataman)
 
     app = QApplication(sys.argv)
