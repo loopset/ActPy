@@ -1,4 +1,4 @@
-from actpy.data import DataManager, DataIterator, DataWrapper
+from actpy.data import DataManager, DataIterator, DataWrapper, expr
 from actpy.io import (
     EVENT_SCHEMA,
     VOXEL,

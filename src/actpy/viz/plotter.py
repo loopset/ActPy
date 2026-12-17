@@ -154,7 +154,7 @@ class Plotter(QMainWindow):
         for box in boxes:
             box.blockSignals(True)
         self.run_box.setCurrentIndex(wrap.it.run_idx)
-        self.entry_box.setMaximum(wrap.it.run_info[wrap.run] - 1)
+        self.entry_box.setMaximum(wrap.it.run_entries[wrap.run][-1])
         self.entry_box.setValue(wrap.entry)
         self.event_box.setValue(wrap.event)
         for box in boxes:
@@ -162,14 +162,14 @@ class Plotter(QMainWindow):
 
         # Status bar
         self.statusBar().showMessage(
-            f"run : {wrap.run}, entry : {wrap.entry} / {wrap.it.run_info[wrap.run]}, event {wrap.event}"
+            f"run : {wrap.run}, entry : {wrap.entry} ({wrap.it.entry_idx + 1} of {len(wrap.it.run_entries[wrap.run])}), event {wrap.event}"
         )
 
         # Claude's suggestion : if limits reached, disable the buttons
-        n_entries = wrap.it.run_info[wrap.run]
         is_first = wrap.it.run_idx == 0 and wrap.entry == 0
         is_last = (
-            wrap.it.run_idx == len(wrap.it.runs) - 1 and wrap.entry == n_entries - 1
+            wrap.it.run_idx == len(wrap.it.runs) - 1
+            and wrap.it.entry_idx == len(wrap.it.run_entries[wrap.run]) - 1
         )
         self.prev_button.setEnabled(not is_first)
         self.next_button.setEnabled(not is_last)

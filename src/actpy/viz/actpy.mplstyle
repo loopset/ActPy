@@ -4,6 +4,7 @@
 font.family: serif
 font.serif: Times New Roman, Nimbus Roman, Liberation Serif, STIX Two Text, DejaVu Serif
 mathtext.fontset: stix        # Times-like math ($\mu$s, etc.)
+mathtext.default: regular     # upright math letters, not italic
 font.size: 14                 # base size; the rest scale from it
 axes.titlesize: large
 axes.labelsize: large
