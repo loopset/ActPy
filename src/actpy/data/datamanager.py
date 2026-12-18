@@ -11,26 +11,22 @@ class DataMode(StrEnum):
     CONVERT = "convert"
     DEFINE = "define"
     CUT = "cut"
-    NONE = "none"
 
 
 FILE_PATTERN = re.compile(r"run_(\d{4})")
-# mode -> (input mode, output mode)
-FLOW = {
-    DataMode.CONVERT: (DataMode.RAW, DataMode.CONVERT),
-    DataMode.DEFINE: (DataMode.CONVERT, DataMode.DEFINE),
-    DataMode.CUT: (DataMode.DEFINE, DataMode.NONE),
-}
+# Source data: only preprocess writes these
+PROTECTED = (DataMode.RAW, DataMode.CONVERT)
 
 
 class DataManager:
     def __init__(self, config_file: str | Path) -> None:
         """Read the data config: a TOML file, or a directory holding data.toml"""
         self.config: dict = {}
-        self.mode = DataMode.NONE
         self.runs: list[int] = []
-        self.paths: dict[str, Path] = {}
-        self.input: dict[int, Path] = {}
+        self.paths: dict[DataMode, Path] = {}
+        self.plot: list[DataMode] = []
+        # {mode: {run: file}} for the folders the plotter loads
+        self.plot_files: dict[DataMode, dict[int, Path]] = {}
         self.manual: pl.DataFrame | None = None
         self._parse_config(config_file)
 
@@ -40,8 +36,6 @@ class DataManager:
             config_path /= "data.toml"
         with open(config_path, "rb") as f:
             self.config = tomllib.load(f)
-        # Mode: a wrong value in the file fails here
-        self.mode = DataMode(self.config["mode"])
         # List runs, without the excluded ones
         first, last = self.config["runs"]
         exclude = set(self.config.get("exclude", []))
@@ -56,25 +50,29 @@ class DataManager:
             # Keep only configured runs that appear in the list
             listed = set(self.manual["run"].to_list())
             self.runs = [run for run in self.runs if run in listed]
-        # Each mode table is just a folder; FLOW says which is input and which output
+        # Each mode is just a folder
         self.paths = {
             mode: Path(self.config[mode]["path"])
             for mode in DataMode
             if mode in self.config
         }
-        if self.mode not in FLOW:
-            raise ValueError(f"Mode {self.mode} has no input/output")
-        self.input = self._parse_mode(FLOW[self.mode][0])
-        # Every run asked for in the config must have its input file
-        missing = [run for run in self.runs if run not in self.input]
-        if missing:
-            raise ValueError(
-                f"Runs {missing} in config have no input file: add them to 'exclude'"
-            )
+        # Folders for the plotter, optional: macros do not need them
+        self.plot = [DataMode(mode) for mode in self.config.get("plot", [])]
+        self.plot_files = {mode: self._parse_mode(mode) for mode in self.plot}
+        # The base folder must hold every run asked for
+        if self.plot:
+            base = self.plot_files[self.plot[0]]
+            missing = [run for run in self.runs if run not in base]
+            if missing:
+                raise ValueError(
+                    f"Runs {missing} have no file in {self.plot[0]}: add them to 'exclude'"
+                )
 
     def _parse_mode(self, mode: DataMode) -> dict[int, Path]:
         if mode == DataMode.RAW:
             raise NotImplementedError("Raw ROOT input is not supported yet")
+        if mode not in self.paths:
+            raise KeyError(f"No [{mode}] path in the data config")
         return self._parse_parquet(self.paths[mode])
 
     def _parse_parquet(self, data_dir: str | Path) -> dict[int, Path]:
@@ -89,48 +87,53 @@ class DataManager:
         # Sorted by run: the iterator relies on this order
         return dict(sorted(ret.items()))
 
+    def _base(self, run: int) -> Path:
+        """File of run in the first plot folder, which holds the events"""
+        if not self.plot:
+            raise ValueError("No 'plot' folders in the data config")
+        files = self.plot_files[self.plot[0]]
+        if run not in files:
+            raise KeyError(f"Run {run} not known in {self.plot[0]}")
+        return files[run]
+
     def n_events(self, run: int) -> int:
-        if run not in self.input:
-            raise KeyError(f"Run {run} input not known")
-        return pl.scan_parquet(self.input[run]).select(pl.len()).collect().item()
+        return pl.scan_parquet(self._base(run)).select(pl.len()).collect().item()
 
     def entries(self, run: int) -> np.ndarray:
         """Returns the list of allowed entries to iterate over for a given run"""
         if self.manual is None:
             return np.arange(self.n_events(run))
-        events = pl.scan_parquet(self.input[run]).select("event").collect()["event"]
+        events = pl.scan_parquet(self._base(run)).select("event").collect()["event"]
         manual = self.manual.filter(pl.col("run") == run)["event"]
         overlap = events.is_in(manual).to_numpy()
         # And now return idx of True (1) values using this np function
         return np.flatnonzero(overlap)
 
     def load_run(self, run: int) -> pl.DataFrame:
-        if run not in self.input:
-            raise KeyError(f"Run {run} input not known")
-        return pl.read_parquet(self.input[run])
+        """One run from all plot folders, joined on (run, event)"""
+        df = pl.scan_parquet(self._base(run))
+        for mode in self.plot[1:]:
+            other = pl.scan_parquet(self.plot_files[mode][run])
+            df = df.join(other, on=["run", "event"], how="left", maintain_order="left")
+        return df.collect()
 
-    def out_path(self, run: int, mode: str | DataMode | None = None) -> Path:
-        """Output file of run for mode (default: own mode)"""
-        mode = self.mode if mode is None else DataMode(mode)
-        return self.paths[FLOW[mode][1]] / f"run_{run:04d}.parquet"
+    def out_path(self, run: int, mode: str | DataMode) -> Path:
+        return self.paths[DataMode(mode)] / f"run_{run:04d}.parquet"
 
-    def read(
-        self, mode: str | DataMode | None = None, output: bool = True
-    ) -> pl.LazyFrame:
-        """All selected runs in one lazy df, like a TChain. Input of mode (default: own mode), or its output if output=True"""
-        mode = self.mode if mode is None else DataMode(mode)
-        # FLOW pair: 0 is input, 1 is output
-        files = self._parse_mode(FLOW[mode][int(output)])
+    def read(self, mode: str | DataMode) -> pl.LazyFrame:
+        """All selected runs of a folder in one lazy df, like a TChain"""
+        mode = DataMode(mode)
+        files = self._parse_mode(mode)
         missing = [run for run in self.runs if run not in files]
         if missing:
-            side = "output" if output else "input"
-            raise KeyError(f"Runs {missing} have no {side} file in mode {mode}")
+            raise KeyError(f"Runs {missing} have no file in {mode}")
         return pl.scan_parquet([files[run] for run in self.runs])
 
-    def write(
-        self, df: pl.DataFrame | pl.LazyFrame, mode: str | DataMode | None = None
-    ) -> None:
-        """Write one parquet per run in the output folder of mode (default: own mode), overwriting"""
+    def write(self, df: pl.DataFrame | pl.LazyFrame, mode: str | DataMode) -> None:
+        """Write one parquet per run in the folder of mode, overwriting"""
+        mode = DataMode(mode)
+        if mode in PROTECTED:
+            raise PermissionError(f"Refusing to overwrite {mode} data: use preprocess")
         if isinstance(df, pl.LazyFrame):
             df = df.collect()
         # One pass split by run instead of a filter per run
@@ -140,7 +143,8 @@ class DataManager:
             part.write_parquet(path)
 
     def join(self, *modes: str | DataMode) -> pl.LazyFrame:
-        base, *others = [self.read(mode, output=True) for mode in modes]
+        """Join the folders of several modes on (run, event), first one is the base"""
+        base, *others = [self.read(mode) for mode in modes]
         for other in others:
             base = base.join(
                 other, on=["run", "event"], how="left", maintain_order="left"
