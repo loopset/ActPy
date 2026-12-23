@@ -77,6 +77,7 @@ class DataWrapper:
         run, _ = self.it.current
         self._run = run
         self._df: pl.DataFrame = dataman.load_run(run)
+        self._df_all: pl.DataFrame = dataman.load_all_runs()
         return
 
     def _load(self) -> None:

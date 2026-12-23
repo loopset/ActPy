@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from collections.abc import Callable
+
 from actpy.data import DataWrapper
-from actpy.viz import HistoManager
+from actpy.viz import PlotterPainter
 
 # Largest value a QSpinBox can hold (C++ int)
 MAX_SPIN = 2**31 - 1
@@ -22,11 +24,29 @@ MAX_SPIN = 2**31 - 1
 FONT_SCALE = 1.25
 
 
-class Plotter(QMainWindow):
-    def __init__(self, wrap: DataWrapper) -> None:
+class TabWindow(QMainWindow):
+    """A detached tab as a normal window. Closing it gives the tab back"""
+
+    def __init__(self, page: QWidget, title: str, on_close: Callable) -> None:
+        super().__init__()
+        self.on_close = on_close
+        self.setWindowTitle(title)
+        self.setCentralWidget(page)
+        page.show()
+
+    def closeEvent(self, event) -> None:
+        self.on_close(self, self.takeCentralWidget())
+        super().closeEvent(event)
+
+
+class PlotterUI(QMainWindow):
+    def __init__(self, wrap: DataWrapper, painter: PlotterPainter) -> None:
         super().__init__()
         self.wrapper = wrap
-        self.histman = HistoManager(wrap)
+        self.painter = painter
+        # Store figures and canvases
+        self.figures: list[Figure] = []
+        self.canvases: list[FigureCanvasQTAgg] = []
 
         # Window title
         self.setWindowTitle("ActPy plotter")
@@ -89,26 +109,34 @@ class Plotter(QMainWindow):
         return bar
 
     def _build_tab_bar(self) -> QTabWidget:
-        tabs = QTabWidget()
-        tabs.addTab(self._build_first_tab(), "Hist2D")
-        return tabs
+        # First tab: no layout engine, fixed margins (set in PlotterPainter) so axes don't move between events
+        # Grid tabs: hists are drawn once, so constrained layout does not move the axes between events
+        figures = [("Basic", Figure())] + [
+            (f"Grid {i}", Figure(layout="constrained"))
+            for i in range(len(self.painter.grids))
+        ]
+        # Original order and titles, to put detached tabs back in place
+        self.pages = [self._build_tab(fig) for _, fig in figures]
+        self.titles = [title for title, _ in figures]
+        self.tabs = QTabWidget()
+        for page, title in zip(self.pages, self.titles):
+            self.tabs.addTab(page, title)
+        self.windows: list[TabWindow] = []
+        return self.tabs
 
-    def _build_first_tab(self) -> QWidget:
-        # Create the MPL figure attached to this tab
-        # No layout engine: fixed margins (set in HistoManager) so axes don't move between events
-        # self.figure = Figure(layout="constrained")
-        self.figure = Figure()
-        # And the canvas that Qt uses to draw the figure above
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        # And init the histo manager
+    def _build_tab(self, fig: Figure) -> QWidget:
+        self.figures.append(fig)
+        # And the canvas that Qt uses to draw the figure
+        canv = FigureCanvasQTAgg(fig)
+        self.canvases.append(canv)
 
         tab = QWidget()
         layout = QVBoxLayout(tab)
         # Add traditional matplotlib navigation bar
-        toolbar = NavigationToolbar2QT(self.canvas, tab)
+        toolbar = NavigationToolbar2QT(canv, tab)
         toolbar.zoom()  # start by default in zoom mode as in root!
         layout.addWidget(toolbar)
-        layout.addWidget(self.canvas)
+        layout.addWidget(canv)
         return tab
 
     def _connect_signals(self) -> None:
@@ -118,6 +146,8 @@ class Plotter(QMainWindow):
         self.run_box.currentIndexChanged.connect(self.on_run)
         self.entry_box.valueChanged.connect(self.on_entry)
         self.event_box.valueChanged.connect(self.on_event)
+        # Double click a tab to open it in its own window
+        self.tabs.tabBarDoubleClicked.connect(self.detach)
 
     # Actions or slots
     def go_next(self) -> None:
@@ -139,6 +169,31 @@ class Plotter(QMainWindow):
     def on_event(self, event: int) -> None:
         self.wrapper.goto_event(self.wrapper.run, event)
         self.refresh()
+
+    def detach(self, index: int) -> None:
+        """Move tab index to its own window"""
+        page, title = self.tabs.widget(index), self.tabs.tabText(index)
+        if page is None:  # double click outside the tabs
+            return
+        self.tabs.removeTab(index)
+        window = TabWindow(page, title, self.attach)
+        window.resize(self.tabs.size())
+        window.show()
+        self.windows.append(window)
+
+    def attach(self, window: TabWindow, page: QWidget) -> None:
+        """Put a detached tab back, at its original position"""
+        self.windows.remove(window)
+        k = self.pages.index(page)
+        # Its index: how many tabs before it are in the tab bar
+        index = sum(self.tabs.indexOf(p) != -1 for p in self.pages[:k])
+        self.tabs.insertTab(index, page, self.titles[k])
+
+    def closeEvent(self, event) -> None:
+        # Closing the main window closes the detached ones too
+        for window in list(self.windows):
+            window.close()
+        super().closeEvent(event)
 
     # Fundamental method to update figures at any event listed above
     def refresh(self) -> None:
@@ -175,26 +230,7 @@ class Plotter(QMainWindow):
         self.next_button.setEnabled(not is_last)
 
     def _draw(self) -> None:
-        self.figure.clear()
-        # self._draw_toy()
-        self.histman.draw(self.figure, 1)
-        # Always draw the canvas. MPL doc recommends using draw_idle
-        self.canvas.draw_idle()
-
-    def _draw_toy(self) -> None:
-        voxels = self.wrapper.voxels
-        x, y = voxels["x"].to_numpy(), voxels["y"].to_numpy()
-        axes = self.figure.subplots(2, 3)
-        for ax, var in zip(axes.flat, ("time", "qtot", "ampl", "qwid", "satur")):
-            ax.hist2d(
-                x,
-                y,
-                bins=128,
-                range=[[0, 128], [0, 128]],
-                weights=voxels[var].to_numpy(),
-                cmin=1e-9,
-            )
-            ax.set_title(var)
-            ax.set_xlabel("x [pad]")
-            ax.set_ylabel("y [pad]")
-        axes.flat[5].set_axis_off()
+        # Every tab, detached or not
+        for i, (fig, canv) in enumerate(zip(self.figures, self.canvases)):
+            self.painter.draw(fig, i + 1)
+            canv.draw_idle()  # IDLE is recommended by MPL documentation

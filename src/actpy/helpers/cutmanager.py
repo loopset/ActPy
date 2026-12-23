@@ -2,9 +2,13 @@ from pathlib import Path
 import json
 import numpy as np
 import matplotlib.path as mplpath
+from matplotlib.figure import Figure
 from matplotlib.axes import Axes
 from matplotlib.widgets import PolygonSelector
+import matplotlib.pyplot as plt
 import polars as pl
+
+from .histgrid import HistGrid
 
 
 class CutManager:
@@ -13,15 +17,32 @@ class CutManager:
         self.cut_dir = Path(cut_dir)
         self.cut_dir.mkdir(parents=True, exist_ok=True)  # ensure dir exists
         self.cuts: dict[str, dict] = {}
-        # a dict per cut, storing {"points": [[xi, yi], ...]} graph points
-        self._polygons: dict[str, mplpath.Path] = {}
         # polygons are the equivalent of TCutG in ROOT
-        self._selectors: list[PolygonSelector] = []
-        # mandatory to hold ref to selector otherwise mpl breaks
+        self._polygons: dict[str, mplpath.Path] = {}
+        # Store ref to dataframe
+        self._df: pl.DataFrame | None = None
+        # And to grid
+        self._grid: HistGrid | None = None
+
+        # Read dir
+        self._read_dir()
+
+    def set_df_grid(self, df: pl.DataFrame, grid: HistGrid) -> None:
+        """Set the dataframe and grid to be used for auto plotting"""
+        self._df = df
+        self._grid = grid
 
     def _path(self, file: str) -> Path:
         # Full path of a cut file, with the .json extension
         return self.cut_dir / Path(file).with_suffix(".json")
+
+    def _read_dir(self):
+        """Read all cut files in the cut directory"""
+        for file in self.cut_dir.glob("*.json"):
+            try:
+                self.read(file.stem, file.name)
+            except (json.JSONDecodeError, KeyError) as e:
+                print(f"Warning: skipping cut file {file}: {e!r}")
 
     def read(self, name: str, file: str) -> None:
         """Read a cut file and store it as name"""
@@ -32,18 +53,30 @@ class CutManager:
         self.cuts[name] = cut
         self._polygons[name] = mplpath.Path(np.array(cut["points"]))
 
-    def create(self, ax: Axes, file: str) -> None:
+    def create(self, ax: Axes, x: str, y: str, file: str) -> None:
         """Draw a cut on ax and save it to file, also after each edit"""
         path = self._path(file)
 
         # Function to be executed when polygon is closed
         def onselect(points: list[tuple[float, float]]) -> None:
             # Store in file as json
-            path.write_text(json.dumps({"points": points}, indent=2))
+            path.write_text(json.dumps({"cols": [x, y], "points": points}, indent=2))
             # Message for safety
-            print(f"Cut saved to {path}")
+            print(f"Cut on ({x}, {y}) saved to {path}")
 
-        self._selectors.append(PolygonSelector(ax, onselect, useblit=True, draw_bounding_box=True))  # type: ignore
+        selector = PolygonSelector(ax, onselect, useblit=True, draw_bounding_box=True)  # type: ignore
+        # Attach the selector to the axes, so it survives function scope (handled my pyplot)
+        ax._cut_selector = selector  # type: ignore
+
+    def ui(self) -> None:
+        """Open a small window to draw and create cuts on the open figures"""
+        from PySide6 import QtWidgets
+        from .cutui import CutUI  # Qt only loaded when needed
+
+        # Matplotlib creates the Qt app with the first figure: make it if there is none yet
+        if QtWidgets.QApplication.instance() is None:
+            QtWidgets.QApplication([])
+        CutUI(self).show()
 
     def plot(self, ax: Axes, which: str, **kwargs) -> None:
         """Plot the cut on ax"""
@@ -79,3 +112,61 @@ class CutManager:
         inside = self._polygons[which].contains_points(points).reshape(xs.shape)
 
         return bool(inside) if inside.ndim == 0 else inside
+
+    def is_inside_df(self, which: str, df: pl.DataFrame) -> pl.DataFrame:
+        """Filter a DataFrame to only include points inside the cut"""
+        if which not in self._polygons:
+            raise KeyError(f"Cut {which} not loaded")
+        # Use col names defined in cut file
+        if "cols" not in self.cuts[which]:
+            raise KeyError(f"Cut {which} has no 'cols' in its file: create it again")
+        x, y = self.cuts[which]["cols"]
+        if x not in df.columns or y not in df.columns:
+            raise KeyError(
+                f"Cut {which} defined on ({x}, {y}), but df has columns {df.columns}"
+            )
+
+        return df.filter(self.is_inside(which, df[x], df[y]))
+
+    def apply_plot(
+        self,
+        which: str,
+        df: pl.DataFrame,
+        grid: HistGrid,
+        fig: Figure | None = None,
+        **kwargs,
+    ) -> pl.DataFrame:
+        # Fill the original grid
+        # Copy it, as the argument serves only as a template
+        back = grid.copy_reset()
+        back.fill(df)
+
+        # Apply the cut
+        df_filtered = self.is_inside_df(which, df)
+
+        # And copy the grid again, now with the cut applied
+        front = grid.copy_reset()
+        front.fill(df_filtered)
+
+        # Plot!
+        if fig is None:
+            fig = plt.figure(figsize=(12, 8))
+        # Default arguments
+        kwargs.setdefault("cmin", 1)
+        kwargs.setdefault("cbar", False)
+
+        # squeeze=False: always a 2D array, also for a single panel
+        axs = fig.subplots(*grid.get_axes_grid(), squeeze=False).flatten()
+        for ax, (hback, _), (hfront, _) in zip(axs, back.grid, front.grid):
+            # 1D: kwargs (cmin, cbar, ...) only exist for 2D
+            if hback.ndim == 1:
+                hback.plot(ax=ax, histtype="fill", color="lightgrey")
+                hfront.plot(ax=ax)
+            # 2D: background in grey, foreground on top
+            else:
+                hback.plot(ax=ax, cmap="Greys_r", **kwargs)
+                hfront.plot(ax=ax, alpha=0.75, **kwargs)
+
+        fig.suptitle(f"Cut {which} applied")
+
+        return df_filtered

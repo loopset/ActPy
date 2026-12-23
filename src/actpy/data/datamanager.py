@@ -24,10 +24,11 @@ class DataManager:
         self.config: dict = {}
         self.runs: list[int] = []
         self.paths: dict[DataMode, Path] = {}
-        self.plot: list[DataMode] = []
-        # {mode: {run: file}} for the folders the plotter loads
-        self.plot_files: dict[DataMode, dict[int, Path]] = {}
+        # For manual (run, entry, event) selections
         self.manual: pl.DataFrame | None = None
+        # For requested modes
+        self.requested: list[DataMode] = []
+        self.requested_files: dict[DataMode, dict[int, Path]] = {}
         self._parse_config(config_file)
 
     def _parse_config(self, config_path: str | Path) -> None:
@@ -56,17 +57,6 @@ class DataManager:
             for mode in DataMode
             if mode in self.config
         }
-        # Folders for the plotter, optional: macros do not need them
-        self.plot = [DataMode(mode) for mode in self.config.get("plot", [])]
-        self.plot_files = {mode: self._parse_mode(mode) for mode in self.plot}
-        # The base folder must hold every run asked for
-        if self.plot:
-            base = self.plot_files[self.plot[0]]
-            missing = [run for run in self.runs if run not in base]
-            if missing:
-                raise ValueError(
-                    f"Runs {missing} have no file in {self.plot[0]}: add them to 'exclude'"
-                )
 
     def _parse_mode(self, mode: DataMode) -> dict[int, Path]:
         if mode == DataMode.RAW:
@@ -89,11 +79,11 @@ class DataManager:
 
     def _base(self, run: int) -> Path:
         """File of run in the first plot folder, which holds the events"""
-        if not self.plot:
+        if not self.requested:
             raise ValueError("No 'plot' folders in the data config")
-        files = self.plot_files[self.plot[0]]
+        files = self.requested_files[self.requested[0]]
         if run not in files:
-            raise KeyError(f"Run {run} not known in {self.plot[0]}")
+            raise KeyError(f"Run {run} not known in {self.requested[0]}")
         return files[run]
 
     def n_events(self, run: int) -> int:
@@ -109,12 +99,35 @@ class DataManager:
         # And now return idx of True (1) values using this np function
         return np.flatnonzero(overlap)
 
+    def request_modes(self, modes: list[DataMode]) -> None:
+        # Requested folders
+        self.requested = modes
+        self.requested_files = {mode: self._parse_mode(mode) for mode in self.requested}
+        # Ensure no missing runs in the first requested folder
+        if self.requested:
+            base = self.requested_files[self.requested[0]]
+            missing = [run for run in self.runs if run not in base]
+            if missing:
+                raise ValueError(
+                    f"Runs {missing} have no file in requested {self.requested[0]} mode"
+                )
+        return
+
     def load_run(self, run: int) -> pl.DataFrame:
         """One run from all plot folders, joined on (run, event)"""
         df = pl.scan_parquet(self._base(run))
-        for mode in self.plot[1:]:
-            other = pl.scan_parquet(self.plot_files[mode][run])
+        for mode in self.requested[1:]:
+            other = pl.scan_parquet(self.requested_files[mode][run])
             df = df.join(other, on=["run", "event"], how="left", maintain_order="left")
+        return df.collect()
+
+    def load_all_runs(self) -> pl.DataFrame:
+        """All selected runs from all plot folders, joined on (run, event)"""
+        if not self.requested:
+            raise ValueError("No 'plot' folders in the data config")
+        df = self.join(*self.requested).drop(
+            "voxels"
+        )  # voxels are not neede for these plots and they are expensive to load
         return df.collect()
 
     def out_path(self, run: int, mode: str | DataMode) -> Path:

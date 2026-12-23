@@ -1,2 +1,2 @@
-from .histomanager import HistoManager
-from .plotter import Plotter
+from .plotterpainter import PlotterPainter
+from .plotterui import PlotterUI
