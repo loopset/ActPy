@@ -10,7 +10,10 @@ def plotter(argv: list[str] | None = None):
 
     parser = argparse.ArgumentParser(description="ActPy plotter")
     parser.add_argument(
-        "config", help="data config: TOML file or dir holding data.toml"
+        "data",
+        nargs="?",
+        default=None,
+        help="configs dir holding data.toml and plotter.toml. Default: configs/ found from the current dir upwards",
     )
     args = parser.parse_args(argv)
 
@@ -19,9 +22,9 @@ def plotter(argv: list[str] | None = None):
     from actpy.viz import PlotterUI, PlotterPainter
 
     # Datamanager
-    dataman = DataManager(args.config)
+    dataman = DataManager(args.data)
     # Painter
-    painter = PlotterPainter(args.config)
+    painter = PlotterPainter(args.data)
     # Request plot modes to data
     dataman.request_modes(painter.modes)
     # And initialize wrapper

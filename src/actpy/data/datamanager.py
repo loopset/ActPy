@@ -3,7 +3,7 @@ import polars as pl
 import re
 import tomllib
 from enum import StrEnum
-import numpy as np
+from actpy.utils import find_config_dir
 
 
 class DataMode(StrEnum):
@@ -19,17 +19,19 @@ PROTECTED = (DataMode.RAW, DataMode.CONVERT)
 
 
 class DataManager:
-    def __init__(self, config_file: str | Path) -> None:
-        """Read the data config: a TOML file, or a directory holding data.toml"""
+    def __init__(self, config_file: str | Path | None = None) -> None:
+        """Read the data config: a TOML file, or a directory holding data.toml. None: configs/ found upwards"""
         self.config: dict = {}
         self.runs: list[int] = []
         self.paths: dict[DataMode, Path] = {}
-        # For manual (run, entry, event) selections
+        # For manual (run, event) selections
         self.manual: pl.DataFrame | None = None
         # For requested modes
         self.requested: list[DataMode] = []
         self.requested_files: dict[DataMode, dict[int, Path]] = {}
-        self._parse_config(config_file)
+        self._parse_config(
+            config_file if config_file is not None else find_config_dir()
+        )
 
     def _parse_config(self, config_path: str | Path) -> None:
         config_path = Path(config_path)
@@ -63,9 +65,9 @@ class DataManager:
             raise NotImplementedError("Raw ROOT input is not supported yet")
         if mode not in self.paths:
             raise KeyError(f"No [{mode}] path in the data config")
-        return self._parse_parquet(self.paths[mode])
+        return self._parse_path_parquet(self.paths[mode])
 
-    def _parse_parquet(self, data_dir: str | Path) -> dict[int, Path]:
+    def _parse_path_parquet(self, data_dir: str | Path) -> dict[int, Path]:
         ret: dict[int, Path] = {}
         data_dir = Path(data_dir)
         if not data_dir.is_dir():
@@ -74,30 +76,17 @@ class DataManager:
             if match := FILE_PATTERN.fullmatch(file.stem):
                 run = int(match.group(1))
                 ret[run] = file.resolve()
-        # Sorted by run: the iterator relies on this order
+        # Sorted by run
         return dict(sorted(ret.items()))
 
     def _base(self, run: int) -> Path:
-        """File of run in the first plot folder, which holds the events"""
+        """File of run in the first mode folder, which holds the events"""
         if not self.requested:
-            raise ValueError("No 'plot' folders in the data config")
+            raise ValueError("No modes requested: call request_modes first")
         files = self.requested_files[self.requested[0]]
         if run not in files:
             raise KeyError(f"Run {run} not known in {self.requested[0]}")
         return files[run]
-
-    def n_events(self, run: int) -> int:
-        return pl.scan_parquet(self._base(run)).select(pl.len()).collect().item()
-
-    def entries(self, run: int) -> np.ndarray:
-        """Returns the list of allowed entries to iterate over for a given run"""
-        if self.manual is None:
-            return np.arange(self.n_events(run))
-        events = pl.scan_parquet(self._base(run)).select("event").collect()["event"]
-        manual = self.manual.filter(pl.col("run") == run)["event"]
-        overlap = events.is_in(manual).to_numpy()
-        # And now return idx of True (1) values using this np function
-        return np.flatnonzero(overlap)
 
     def request_modes(self, modes: list[DataMode]) -> None:
         # Requested folders
@@ -111,24 +100,35 @@ class DataManager:
                 raise ValueError(
                     f"Runs {missing} have no file in requested {self.requested[0]} mode"
                 )
-        return
+
+    def load_all_runs(self, apply_manual: bool = True) -> pl.DataFrame:
+        """Return df over all runs joined on (run, event)
+        - Defines entry column
+        - Drops heavy voxels column
+        - Applies manual selection if any and true
+        """
+        if not self.requested:
+            raise ValueError("No modes requested: call request_modes first")
+        df = (
+            self.join(*self.requested)
+            .with_columns(pl.int_range(pl.len()).over("run").alias("entry"))
+            .drop("voxels")
+        )
+        if apply_manual:
+            df = self.apply_manual(df)
+        return df.collect()
 
     def load_run(self, run: int) -> pl.DataFrame:
-        """One run from all plot folders, joined on (run, event)"""
-        df = pl.scan_parquet(self._base(run))
-        for mode in self.requested[1:]:
-            other = pl.scan_parquet(self.requested_files[mode][run])
-            df = df.join(other, on=["run", "event"], how="left", maintain_order="left")
+        """Return df for ONE run with expensive columns: voxels"""
+        df = pl.scan_parquet(self._base(run)).select("run", "event", "voxels")
         return df.collect()
 
-    def load_all_runs(self) -> pl.DataFrame:
-        """All selected runs from all plot folders, joined on (run, event)"""
-        if not self.requested:
-            raise ValueError("No 'plot' folders in the data config")
-        df = self.join(*self.requested).drop(
-            "voxels"
-        )  # voxels are not neede for these plots and they are expensive to load
-        return df.collect()
+    def apply_manual(self, df: pl.LazyFrame) -> pl.LazyFrame:
+        """Filter a df to only include events in the manual list"""
+        if self.manual is None:
+            return df
+        # Semi method is the correct one here. See polars docs
+        return df.join(self.manual.lazy(), on=["run", "event"], how="semi")
 
     def out_path(self, run: int, mode: str | DataMode) -> Path:
         return self.paths[DataMode(mode)] / f"run_{run:04d}.parquet"

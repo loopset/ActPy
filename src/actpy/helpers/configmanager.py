@@ -2,6 +2,7 @@ from pathlib import Path
 import re
 import tomllib
 from dataclasses import dataclass
+from actpy.utils import find_config_dir
 
 FILE_PATTERN = re.compile(r"run_(\d{4})")
 
@@ -27,11 +28,13 @@ class RunConfig:
 
 
 class ConfigManager:
-    def __init__(self, config_file: str | Path) -> None:
-        """Read the config: a TOML file, or a directory holding config.toml"""
+    def __init__(self, config_file: str | Path | None = None) -> None:
+        """Read the config: a TOML file, or a directory holding config.toml. None: configs/ found upwards"""
         self.toml: dict = {}
         self.config: dict[int, RunConfig] = {}
-        self._parse_config(config_file)
+        self._parse_config(
+            config_file if config_file is not None else find_config_dir()
+        )
 
     def _parse_config(self, config: str | Path) -> None:
         config = Path(config)

@@ -1,3 +1,3 @@
 from .datamanager import DataMode, DataManager
-from .datawrapper import DataIterator, DataWrapper
+from .datawrapper import DataWrapper
 from . import expr

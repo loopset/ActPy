@@ -1,152 +1,114 @@
 from .datamanager import DataManager
 import polars as pl
-import numpy as np
-
-
-class DataIterator:
-    def __init__(self, dataman: DataManager) -> None:
-        # {run: allowed entries}, skipping runs without any (no valid entry to stand on)
-        self.run_entries: dict[int, np.ndarray] = {
-            run: entries
-            for run in dataman.runs
-            if len(entries := dataman.entries(run)) > 0
-        }
-        self.runs: list[int] = list(self.run_entries)
-        # Current state
-        self.run_idx = 0
-        self.entry_idx = 0
-
-    @property
-    def current(self) -> tuple[int, int]:
-        run = self.runs[self.run_idx]
-        return run, int(self.run_entries[run][self.entry_idx])
-
-    def next(self) -> bool:
-        run = self.runs[self.run_idx]
-        if self.entry_idx + 1 < len(self.run_entries[run]):
-            self.entry_idx += 1
-            return True
-        # If not, pass to next run if possible
-        if self.run_idx + 1 < len(self.runs):
-            self.run_idx += 1
-            self.entry_idx = 0
-            return True
-        # Else, reached end of dataset
-        return False
-
-    def previous(self) -> bool:
-        if self.entry_idx - 1 >= 0:
-            self.entry_idx -= 1
-            return True
-        # If not, pass to previous run if possible
-        if self.run_idx - 1 >= 0:
-            self.run_idx -= 1
-            self.entry_idx = len(self.run_entries[self.runs[self.run_idx]]) - 1
-            return True
-        # Else, reached start of dataset
-        return False
-
-    def goto_entry(self, run: int, entry: int) -> bool:
-        if run not in self.run_entries:
-            return False
-        entries = self.run_entries[run]
-        idx = int(np.searchsorted(entries, entry))
-        if idx < len(entries) and entries[idx] == entry:
-            self.run_idx = self.runs.index(run)
-            self.entry_idx = idx
-            return True
-        return False
-
-    def goto_run(self, run: int) -> bool:
-        if run not in self.run_entries:
-            return False
-        self.run_idx = self.runs.index(run)
-        self.entry_idx = 0
-        return True
-
-    def __repr__(self) -> str:
-        run, entry = self.current
-        return f"DataIt(run={run}, entry={entry})"
 
 
 class DataWrapper:
     def __init__(self, dataman: DataManager) -> None:
         self.dataman = dataman
-        self.it = DataIterator(dataman)
-        # Run currently loaded
-        run, _ = self.it.current
-        self._run = run
-        self._df: pl.DataFrame = dataman.load_run(run)
+        # All events of the requested runs, after the manual list if any
         self._df_all: pl.DataFrame = dataman.load_all_runs()
-        return
+        # df with current filter
+        self._df_filter: pl.DataFrame = self._df_all
+        # df of current run
+        self._run: int | None = None
+        self._df_run: pl.DataFrame = pl.DataFrame()
+        # iterator
+        self._i: int = 0
+        # First call
+        self._load()
 
     def _load(self) -> None:
-        run, _ = self.it.current
+        """Load the voxels of the current run, if it changed"""
+        run = self._df_filter["run"][self._i]
         if run != self._run:
-            self._df = self.dataman.load_run(run)
+            self._df_run = self.dataman.load_run(run)
             self._run = run
-        return
+
+    def apply_filter(self, expr: pl.Expr | None) -> bool:
+        """Keep only the events passing expr, all if None. False and unchanged if none pass"""
+        df = self._df_all if expr is None else self._df_all.filter(expr)
+        if not len(df):
+            return False
+        self._df_filter = df
+        self._i = 0
+        self._load()
+        return True
 
     def next(self) -> bool:
-        moved = self.it.next()
-        if moved:
-            self._load()  # only reads a new df if run changed
-        return moved
+        if self._i + 1 < len(self._df_filter):
+            self._i += 1
+            self._load()
+            return True
+        return False
 
     def previous(self) -> bool:
-        moved = self.it.previous()
-        if moved:
+        if self._i - 1 >= 0:
+            self._i -= 1
             self._load()
-        return moved
+            return True
+        return False
+
+    def _goto_mask(self, mask: pl.Series) -> bool:
+        idxs = mask.arg_true()
+        if len(idxs) == 0:
+            return False
+        idx = int(idxs[0])
+        self._i = idx
+        self._load()
+        return True
 
     def goto_entry(self, run: int, entry: int) -> bool:
-        moved = self.it.goto_entry(run, entry)
-        if moved:
-            self._load()
-        return moved
-
-    def goto_run(self, run: int) -> bool:
-        moved = self.it.goto_run(run)
-        if moved:
-            self._load()
-        return moved
+        mask = (self._df_filter["run"] == run) & (self._df_filter["entry"] == entry)
+        return self._goto_mask(mask)
 
     def goto_event(self, run: int, event: int) -> bool:
-        current = self.it.current
-        # Go to the run through the wrapper, so its DataFrame is loaded
-        if not self.goto_run(run):
-            return False  # already failed at run level
-        # Run is there so look for event in polars
-        events = self._df["event"]
-        entry = events.search_sorted(event)
-        if (
-            entry < len(events)
-            and events[entry] == event
-            and self.goto_entry(run, entry)
-        ):
-            return True
-        # If failed, restore current state
-        self.goto_entry(*current)
-        return False
+        mask = (self._df_filter["run"] == run) & (self._df_filter["event"] == event)
+        return self._goto_mask(mask)
+
+    def goto_run(self, run: int) -> bool:
+        mask = self._df_filter["run"] == run
+        return self._goto_mask(mask)
 
     # Current event
     @property
     def run(self) -> int:
-        return self.it.current[0]
+        return self._df_filter["run"][self._i]
 
     @property
     def entry(self) -> int:
-        return self.it.current[1]
+        return self._df_filter["entry"][self._i]
 
     @property
     def event(self) -> int:
-        return self._df["event"][self.entry]
+        return self._df_filter["event"][self._i]
+
+    @property
+    def row(self) -> dict:
+        """Current event: all its columns, except voxels"""
+        return self._df_filter.row(self._i, named=True)
+
+    # Selection
+    @property
+    def runs(self) -> list[int]:
+        """Runs in the current selection, in order"""
+        return self._df_filter["run"].unique(maintain_order=True).to_list()
+
+    @property
+    def index(self) -> int:
+        """Position of the current event in the selection"""
+        return self._i
+
+    def __len__(self) -> int:
+        return len(self._df_filter)
+
+    @property
+    def current(self) -> tuple[int, int, int]:
+        return (self.run, self.entry, self.event)
 
     @property
     def voxels(self) -> pl.DataFrame:
-        # List of voxel structs of this entry -> one row per voxel
-        return self._df["voxels"][self.entry].struct.unnest()
+        # Voxels of the current event, one row each
+        return self._df_run["voxels"][self.entry].struct.unnest()
 
     def __repr__(self) -> str:
-        n_voxels = self._df["voxels"].list.len()[self.entry]
-        return f"DataWrapper(run={self.run}, entry={self.entry}, event={self.event}, voxels={n_voxels})"
+        return f"DataWrapper(run={self.run}, entry={self.entry}, event={self.event})"
